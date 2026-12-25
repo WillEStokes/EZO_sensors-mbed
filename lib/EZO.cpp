@@ -40,23 +40,13 @@ void EZO::clear(void)
 int EZO::Tcompensation (float tmp)
 {
     clear();
-    int value = static_cast<int>(tmp);
-    char dig[3] = { NULL, NULL, NULL};
-    int x = 0;
-    while (value > 0 && x < 3) {
-        dig[x] = value % 10;
-        value /= 10;
-        x++;
-    }
 
-    cmdData[0] = 'T';
-    cmdData[1] = ',';
-    cmdData[2] = dig[0];
-    cmdData[3] = '.';
-    cmdData[4] = dig[1];
-    cmdData[5] = dig[2];
+    // Send the temperature as text with one decimal place, for example "T,25.0"
+    int tenths = static_cast<int>(lroundf(tmp * 10.0f));
+    int size = abs(tenths);
+    int length = snprintf(cmdData, sizeof(cmdData), "T,%s%d.%d", tenths < 0 ? "-" : "", size / 10, size % 10);
 
-    i2c.write(address, cmdData, 6, false);
+    i2c.write(address, cmdData, length, false);
     // ThisThread::sleep_for(chrono::milliseconds(300));
     thread_sleep_for(300);
 
@@ -74,7 +64,7 @@ float EZO::QTcompensation (void)
     clear();
     cmdData[0] = 'T';
     cmdData[1] = ',';
-    cmdData[3] = '?';
+    cmdData[2] = '?';
 
     i2c.write(address, cmdData, 3, false);
     thread_sleep_for(300);
