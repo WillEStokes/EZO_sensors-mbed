@@ -92,6 +92,12 @@ PID::PidData PID::getPID() {
 
 double PID::calculate( float setpointTarget, float pv, bool initSetpoint)
 {
+    // No measurement: heater off. The setpoint ramp and the integral wait as they are
+    if (std::isnan(pv)) {
+        _pwmDutyCycle.write(0);
+        return 0;
+    }
+
     if (initSetpoint) // Initialise _setpoint to measured temp on first call
         _setpoint = pv;
     
