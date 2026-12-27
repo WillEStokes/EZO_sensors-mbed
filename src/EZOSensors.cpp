@@ -3,6 +3,17 @@
 #include <string.h>
 #include <math.h>
 
+/*! Heaters go off if the host has not asked for sensor data for this long */
+static constexpr auto HOST_TIMEOUT = 10s;
+
+/*! Lowest believable temperature. The EZO RTD gives -1023 when its probe is missing */
+static const float MIN_VALID_TEMP = -50;
+
+/*! The reading, or NAN if there is none. EZO::receiveReading() returns -1 if the circuit did not answer */
+static float validTemp(float reading) {
+    return (reading == -1 || reading < MIN_VALID_TEMP) ? NAN : reading;
+}
+
 /*! Initialise list of responding functions */
 const EZOSensors::ComMessage EZOSensors::comMessages[] = {
     {FID_GET_STATUS, (EZOSensors::messageHandlerFunc)&EZOSensors::getStatus},
@@ -291,9 +302,20 @@ void EZOSensors::getSensorData(const MessageHeader* data) {
         _temp_3Reading = _tempSensor_3.receiveReading();
     }
 
-    _pid_1Output = _pid_1.calculate(_tempSetpoint, _temp_1Reading, _initSetpoint);
-    _pid_2Output = _pid_2.calculate(_tempSetpoint, _temp_2Reading, _initSetpoint);
-    _pid_3Output = _pid_3.calculate(_tempSetpoint, _temp_3Reading, _initSetpoint);
+    // A zone without a valid reading gets no heat, and starts its ramp at its first valid one
+    static bool initSetpoint_1, initSetpoint_2, initSetpoint_3;
+    if (_initSetpoint)
+        initSetpoint_1 = initSetpoint_2 = initSetpoint_3 = true;
+
+    const float temp_1 = validTemp(_temp_1Reading);
+    const float temp_2 = validTemp(_temp_2Reading);
+    const float temp_3 = validTemp(_temp_3Reading);
+    _pid_1Output = _pid_1.calculate(_tempSetpoint, temp_1, initSetpoint_1);
+    _pid_2Output = _pid_2.calculate(_tempSetpoint, temp_2, initSetpoint_2);
+    _pid_3Output = _pid_3.calculate(_tempSetpoint, temp_3, initSetpoint_3);
+    if (!isnan(temp_1)) initSetpoint_1 = false;
+    if (!isnan(temp_2)) initSetpoint_2 = false;
+    if (!isnan(temp_3)) initSetpoint_3 = false;
     if (_CMDRead)
         _initSetpoint = false;
     // _pwmDutyCycle = _pidOutput / (_pidMax - _pidMin);
@@ -369,19 +391,19 @@ void EZOSensors::checkSensorConnection() {
             _phSensorConnected = false;
         }
         
-        if (_temp_1Reading != -1023) {
+        if (!isnan(validTemp(_temp_1Reading))) {
             _tempSensor_1Connected = true;
         } else {
             _tempSensor_1Connected = false;
         }
 
-        if (_temp_2Reading != -1023) {
+        if (!isnan(validTemp(_temp_2Reading))) {
             _tempSensor_2Connected = true;
         } else {
             _tempSensor_2Connected = false;
         }
 
-        if (_temp_3Reading != -1023) {
+        if (!isnan(validTemp(_temp_3Reading))) {
             _tempSensor_3Connected = true;
         } else {
             _tempSensor_3Connected = false;
@@ -489,7 +511,8 @@ void EZOSensors::run() {
         
         _socket = _server.accept();
         _socket->getpeername(&_clientAddr);
-        // _socket->set_timeout(1000);
+        _socket->set_timeout(1000); // return from recv() every second, to check on the host
+        auto lastControl = Kernel::Clock::now(); // when the heaters were last under the host's control
         
         // Indicate state of a system
         setBoardState(CONNECTED);
@@ -497,6 +520,15 @@ void EZOSensors::run() {
         while(true) {
             // Wait for a header
             _socketBytes = _socket->recv(data, _msgHeaderLength);
+
+            // Host silent (cable out, computer off, program stuck): heaters off until it asks for sensor data again
+            if (Kernel::Clock::now() - lastControl > HOST_TIMEOUT) {
+                _pid_1Output = _pid_1.calculate(_tempSetpoint, NAN, false);
+                _pid_2Output = _pid_2.calculate(_tempSetpoint, NAN, false);
+                _pid_3Output = _pid_3.calculate(_tempSetpoint, NAN, false);
+            }
+
+            if (_socketBytes == NSAPI_ERROR_WOULD_BLOCK) continue; // nothing received this second
             if (_socketBytes <= 0) break;
             
             // if (_socketBytes > 0) {
@@ -506,6 +538,8 @@ void EZOSensors::run() {
                 if (_socket->recv(data + _msgHeaderLength, header->packetLength - _msgHeaderLength) <= 0) break;
             }
             
+            if (header->fid == FID_GET_SENSOR_DATA) lastControl = Kernel::Clock::now();
+
             const ComMessage* comMessage = getComFromHeader(header);
             
             if(comMessage != NULL && comMessage->replyFunc != NULL) {
